@@ -805,13 +805,18 @@
         const colour = String(s.colour || s.Colour || s.Color || '').trim();
         const size = String(s.size || s.Size || 'FREE').trim().toUpperCase();
         const qty = Number(s.qty ?? s.Qty ?? 1) || 1;
-        const spPc = Number(s.spPc ?? s.Selling_Price_Pc ?? s.SP_Pc ?? 0) || 0;
-        const landedPc = Number(s.landedPc ?? s.Landed_Pc ?? s.Cost_Pc ?? 0) || 0;
+        const spPc = Number(s.spPc ?? s.Selling_Price_Pc ?? s.SP_Pc ?? s.Selling_Price ?? 0) || 0;
+        const explicitLanded = Number(
+          s.landedPc ?? s.Landed_Pc ?? s.Landed_Cost_Pc ?? s.Landed_Cost ?? s.Cost_Pc ?? s.Purchase_Cost_Pc ?? 0
+        ) || 0;
+        const purchaseRate = Number(s.purchaseRate ?? s.Purchase_Rate ?? 0) || 0;
+        const transportPc = Number(s.transportPc ?? s.Transport_Pc ?? 0) || 0;
+        const landedPc = explicitLanded > 0 ? explicitLanded : (purchaseRate + transportPc);
         return {
-          id: s.id || ('SALE-' + Date.now() + '-' + idx),
+          id: s.id || s.Sale_ID || ('SALE-' + Date.now() + '-' + idx),
           date: String(s.date || s.Date || new Date().toISOString().slice(0, 10)).slice(0, 10),
           customer: String(s.customer || s.Customer || 'Walk-in Customer').trim(),
-          skuId: s.skuId || makeSkuId(brand, product, colour, size),
+          skuId: s.skuId || s.SKU_ID || makeSkuId(brand, product, colour, size),
           brand,
           product,
           colour,
@@ -821,6 +826,44 @@
           landedPc,
           notes: String(s.notes || s.Notes || '').trim()
         };
+      }
+
+      // Resolve true landed cost per piece for any sale entry using its stored cost or matching Stock_Master SKU
+      function resolveSaleLandedPc(sale) {
+        const storedCost = Number(sale.landedPc) || 0;
+        if (storedCost > 0) return storedCost;
+
+        const exactById = state.stock.find(item => item.id === sale.skuId);
+        if (exactById) {
+          const idCost = getLandedCost(exactById);
+          if (idCost > 0) return idCost;
+        }
+
+        const normBrand = String(sale.brand || '').trim().toLowerCase();
+        const normProduct = String(sale.product || '').trim().toLowerCase();
+        const normColour = String(sale.colour || '').trim().toLowerCase();
+        const normSize = String(sale.size || '').trim().toUpperCase();
+
+        const exactVariant = state.stock.find(item =>
+          item.brand.trim().toLowerCase() === normBrand &&
+          item.product.trim().toLowerCase() === normProduct &&
+          item.colour.trim().toLowerCase() === normColour &&
+          item.size.trim().toUpperCase() === normSize
+        );
+        if (exactVariant) {
+          const varCost = getLandedCost(exactVariant);
+          if (varCost > 0) return varCost;
+        }
+
+        const productMatch = state.stock.find(item =>
+          item.brand.trim().toLowerCase() === normBrand &&
+          item.product.trim().toLowerCase() === normProduct
+        );
+        if (productMatch) {
+          return getLandedCost(productMatch);
+        }
+
+        return 0;
       }
 
       function saveState() {
@@ -1152,7 +1195,7 @@
       // =========================================================
       function renderSales() {
         const totalRevenue = state.sales.reduce((sum, s) => sum + (s.qty * s.spPc), 0);
-        const totalCost = state.sales.reduce((sum, s) => sum + (s.qty * s.landedPc), 0);
+        const totalCost = state.sales.reduce((sum, s) => sum + (s.qty * resolveSaleLandedPc(s)), 0);
         const netProfit = totalRevenue - totalCost;
         const margin = totalRevenue > 0 ? ((netProfit / totalRevenue) * 100).toFixed(1) : '0.0';
         const unitsSold = state.sales.reduce((sum, s) => sum + s.qty, 0);
@@ -1161,7 +1204,7 @@
         document.getElementById('kpi-revenue').textContent = formatINR(totalRevenue);
         document.getElementById('kpi-units-sold').textContent = `${unitsSold} pcs sold`;
         document.getElementById('kpi-profit').textContent = formatINR(netProfit);
-        document.getElementById('kpi-margin').textContent = `${margin}% net margin`;
+        document.getElementById('kpi-margin').textContent = `${margin}% net margin (Cost ${formatINR(totalCost)})`;
         document.getElementById('kpi-stock-value').textContent = formatINR(remainingStockVal);
         document.getElementById('kpi-sales-count').textContent = state.sales.length;
 
@@ -1185,7 +1228,8 @@
         const tbody = document.getElementById('sales-table-body');
         tbody.innerHTML = filtered.map(s => {
           const rev = s.qty * s.spPc;
-          const prof = rev - (s.qty * s.landedPc);
+          const unitCost = resolveSaleLandedPc(s);
+          const prof = rev - (s.qty * unitCost);
           return `
             <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50">
               <td class="py-2.5 pr-2">
